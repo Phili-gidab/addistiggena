@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { hashSync } from 'bcryptjs';
+import { randomBytes } from 'crypto';
 
 const prisma = new PrismaClient();
 
@@ -190,18 +191,15 @@ const PRICE_LIST: PriceCategory[] = [
   },
 ];
 
-/** Demo credentials (all roles) - username/password login for demos alongside phone OTP. */
-const DEMO_PASSWORDS: Record<string, string> = {
-  admin: 'admin1234',
-  technician: 'tech1234',
-  customer: 'customer1234',
-  ops: 'ops12345',
-  verifier: 'verify1234',
-  support: 'support1234',
-  finance: 'finance1234',
-  coordinator: 'coord1234',
-};
-const hash = (u: string) => hashSync(DEMO_PASSWORDS[u], 10);
+/**
+ * Staff passwords are never written down in this repo. A staff account gets a
+ * password only when the seed first creates it: SEED_STAFF_PASSWORD if set,
+ * otherwise a random one printed once in the seed output. Re-running the seed
+ * (for a new price list) never touches an existing password - change those
+ * from the console or with a direct hash update.
+ */
+const newStaffPassword = () => process.env.SEED_STAFF_PASSWORD ?? randomBytes(12).toString('base64url');
+
 
 // The 11 categories of the company's official service and price list
 // (2026-09-18), in the document's order. Display names are the short forms the
@@ -289,22 +287,11 @@ async function main() {
     create: { key: 'working_hours', value: '06:00-20:00' },
   });
 
-  const admin = await prisma.user.upsert({
-    where: { phone: '+251900000001' },
-    update: { role: 'ADMIN', username: 'admin', passwordHash: hash('admin') },
-    create: {
-      phone: '+251900000001',
-      name: 'Platform Admin',
-      role: 'ADMIN',
-      language: 'EN',
-      username: 'admin',
-      passwordHash: hash('admin'),
-    },
-  });
-
-  // Day-1 staff roles (roles/workflow spec section 2): Ops Manager,
-  // Verification Officer, Support Agent - one demo account each.
+  // Staff console accounts, one per role (roles/workflow spec section 2).
+  // Upserted by phone so roles and usernames stay right; the password is
+  // only set on first creation - see newStaffPassword above.
   type StaffRole =
+    | 'ADMIN'
     | 'OPS_MANAGER'
     | 'VERIFICATION_OFFICER'
     | 'SUPPORT_AGENT'
@@ -312,19 +299,26 @@ async function main() {
     | 'SUBCITY_COORDINATOR';
   /** phone, display name, username, role, sub-city (coordinators only) */
   const staff: [string, string, string, StaffRole, string | null][] = [
+    ['+251900000001', 'Platform Admin', 'admin', 'ADMIN', null],
     ['+251900000004', 'Operations Manager', 'ops', 'OPS_MANAGER', null],
     ['+251900000005', 'Verification Officer', 'verifier', 'VERIFICATION_OFFICER', null],
     ['+251900000006', 'Support Agent', 'support', 'SUPPORT_AGENT', null],
     ['+251900000007', 'Finance Officer', 'finance', 'FINANCE_OFFICER', null],
     ['+251900000008', 'Bole Coordinator', 'coordinator', 'SUBCITY_COORDINATOR', 'Bole'],
   ];
+  const createdStaff: string[] = [];
   for (const [phone, name, username, role, subCity] of staff) {
-    // the password is reset on every seed so the demo logins never drift
-    await prisma.user.upsert({
-      where: { phone },
-      update: { role, username, subCity, passwordHash: hash(username) },
-      create: { phone, name, role, subCity, language: 'EN', username, passwordHash: hash(username) },
+    const existing = await prisma.user.findUnique({ where: { phone }, select: { id: true } });
+    if (existing) {
+      await prisma.user.update({ where: { phone }, data: { role, username, subCity } });
+      continue;
+    }
+    const password = newStaffPassword();
+    await prisma.user.create({
+      data: { phone, name, role, subCity, language: 'EN', username, passwordHash: hashSync(password, 10) },
     });
+    createdStaff.push(username);
+    if (!process.env.SEED_STAFF_PASSWORD) console.log(`New staff account ${username}: password ${password}`);
   }
 
   // Support refund auto-approval cap (spec section 5) - above it routes to Ops/Admin.
@@ -334,215 +328,11 @@ async function main() {
     create: { key: 'support_refund_cap_etb', value: '500' },
   });
 
-  // Demo customer (username/password login for demos)
-  await prisma.user.upsert({
-    where: { phone: '+251900000003' },
-    update: { username: 'customer', passwordHash: hash('customer') },
-    create: {
-      phone: '+251900000003',
-      name: 'Marta Abebe',
-      role: 'CUSTOMER',
-      username: 'customer',
-      passwordHash: hash('customer'),
-    },
-  });
-
-  // Demo provider (verified, available, located near Meskel Square) for local development.
-  // DEMO_TECH_PHONE / DEMO_TECH_NAME let a deployment point this account at a
-  // REAL technician's handset so dispatch SMS can be demonstrated end to end -
-  // keep real numbers and names in the server .env, never in this public repo.
-  const plumbing = await prisma.serviceCategory.findUniqueOrThrow({ where: { slug: 'plumbing' } });
-  const demoTechPhone = process.env.DEMO_TECH_PHONE ?? '+251911000002';
-  const demoTechName = process.env.DEMO_TECH_NAME ?? 'Abebe Tesfaye';
-  const providerUser = await prisma.user.upsert({
-    where: { phone: demoTechPhone },
-    update: {
-      role: 'PROVIDER',
-      name: demoTechName,
-      username: 'technician',
-      passwordHash: hash('technician'),
-    },
-    create: {
-      phone: demoTechPhone,
-      name: demoTechName,
-      role: 'PROVIDER',
-      username: 'technician',
-      passwordHash: hash('technician'),
-    },
-  });
-  const profile = await prisma.providerProfile.upsert({
-    where: { userId: providerUser.id },
-    update: {
-      verificationStatus: 'VERIFIED',
-      isAvailable: true,
-      avatarUrl: 'https://images.unsplash.com/photo-1522529599102-193c0d76b5b6?q=75&w=240&h=240&auto=format&fit=crop&crop=faces',
-      subCity: 'Kirkos',
-      yearsExperience: 8,
-      ratingAvg: 4.8,
-      ratingCount: 46,
-      jobsCompleted: 112,
-    },
-    create: {
-      userId: providerUser.id,
-      categoryId: plumbing.id,
-      bio: 'Experienced plumber - demo account',
-      avatarUrl: 'https://images.unsplash.com/photo-1522529599102-193c0d76b5b6?q=75&w=240&h=240&auto=format&fit=crop&crop=faces',
-      subCity: 'Kirkos',
-      yearsExperience: 8,
-      ratingAvg: 4.8,
-      ratingCount: 46,
-      jobsCompleted: 112,
-      serviceRadiusKm: 10,
-      isAvailable: true,
-      verificationStatus: 'VERIFIED',
-      lat: 9.0108,
-      lng: 38.7613,
-    },
-  });
-  await prisma.$executeRaw`UPDATE "ProviderProfile" SET "location" = ST_SetSRID(ST_MakePoint(38.7613, 9.0108), 4326)::geography WHERE "id" = ${profile.id}`;
-  await prisma.wallet.upsert({
-    where: { providerId: profile.id },
-    update: {},
-    create: { providerId: profile.id },
-  });
-
-  // ── Demo technician fleet ─────────────────────────────────────────────────
-  // Multiple VERIFIED, available technicians per category, spread across real
-  // Addis Ababa neighbourhoods so vicinity ranking demos properly. Portraits
-  // are visually-verified Ethiopian/Black faces from Unsplash (free license);
-  // ratings/jobs varied so featured + dispatch ordering looks alive.
-  // Idempotent (upsert by phone).
-  const FLEET: {
-    phone: string;
-    name: string;
-    img: string; // Unsplash portrait asset id (visually verified Ethiopian/Black faces)
-    slug: string;
-    bio: string;
-    subCity: string;
-    years: number;
-    rating: number;
-    ratings: number;
-    jobs: number;
-    lat: number;
-    lng: number;
-  }[] = [
-    // electrical (3)
-    { phone: '+251911000101', name: 'Yonas Bekele', img: 'photo-1616805765352-beedbad46b2a', slug: 'electrical', bio: 'House wiring, breaker panels and Mitad repairs - 10 years on the tools.', subCity: 'Bole', years: 10, rating: 4.9, ratings: 87, jobs: 214, lat: 9.0092, lng: 38.786 },
-    { phone: '+251911000102', name: 'Hanna Girma', img: 'photo-1598554563873-55ef9dd8428b', slug: 'electrical', bio: 'CoC-certified electrician - lighting, sockets and appliance circuits.', subCity: 'Yeka', years: 6, rating: 4.7, ratings: 52, jobs: 131, lat: 9.033, lng: 38.848 },
-    { phone: '+251911000103', name: 'Fitsum Negash', img: 'photo-1612214070475-1e73f478188c', slug: 'electrical', bio: 'Fast diagnosis of trips and shorts; condominium wiring specialist.', subCity: 'Nifas Silk-Lafto', years: 7, rating: 4.6, ratings: 38, jobs: 96, lat: 8.956, lng: 38.71 },
-    // plumbing (3, + Abebe above)
-    { phone: '+251911000104', name: 'Dawit Lemma', img: 'photo-1506277886164-e25aa3f4ef7f', slug: 'plumbing', bio: 'Pipes, tanks and pumps - clean work, guaranteed seals.', subCity: 'Kolfe Keranio', years: 9, rating: 4.8, ratings: 64, jobs: 172, lat: 8.99, lng: 38.693 },
-    { phone: '+251911000105', name: 'Meseret Alemu', img: 'photo-1743871698163-a2e470d8eac7', slug: 'plumbing', bio: 'Bathroom and kitchen plumbing; unclogging without the mess.', subCity: 'Gullele', years: 5, rating: 4.6, ratings: 29, jobs: 74, lat: 9.064, lng: 38.752 },
-    { phone: '+251911000106', name: 'Samuel Tadesse', img: 'photo-1531384441138-2736e62e0919', slug: 'plumbing', bio: 'Water heaters and pressure systems - same-day fixes.', subCity: 'Akaky Kaliti', years: 11, rating: 4.9, ratings: 71, jobs: 198, lat: 8.91, lng: 38.745 },
-    // electronics (2)
-    { phone: '+251911000107', name: 'Kalkidan Assefa', img: 'photo-1531123897727-8f129e1688ce', slug: 'electronics', bio: 'TV, decoder and audio setups - calibration included.', subCity: 'Bole', years: 4, rating: 4.7, ratings: 33, jobs: 81, lat: 9.0155, lng: 38.818 },
-    { phone: '+251911000108', name: 'Binyam Worku', img: 'photo-1612213993024-b0ed04dfb248', slug: 'electronics', bio: 'Satellite dish alignment and home cinema installs.', subCity: 'Arada', years: 8, rating: 4.5, ratings: 26, jobs: 67, lat: 9.0356, lng: 38.75 },
-    // it-office (2)
-    { phone: '+251911000109', name: 'Natnael Fikru', img: 'photo-1566492031773-4f4e44671857', slug: 'it-office', bio: 'Wi-Fi networks, printers and workstation power - office-ready.', subCity: 'Kirkos', years: 6, rating: 4.8, ratings: 44, jobs: 109, lat: 9.018, lng: 38.769 },
-    { phone: '+251911000110', name: 'Sara Mekonnen', img: 'photo-1674553095795-c4a2dc2b4436', slug: 'it-office', bio: 'Laptop/desktop repair and software troubleshooting for creators.', subCity: 'Lemi Kura', years: 5, rating: 4.6, ratings: 31, jobs: 77, lat: 9.025, lng: 38.89 },
-    // appliances (2)
-    { phone: '+251911000111', name: 'Getahun Abera', img: 'photo-1605980776566-0486c3ac7617', slug: 'appliances', bio: 'Fridges, ovens and washing machines - genuine-part repairs.', subCity: 'Addis Ketema', years: 12, rating: 4.8, ratings: 58, jobs: 167, lat: 9.037, lng: 38.74 },
-    { phone: '+251911000112', name: 'Lidya Tesfaye', img: 'photo-1628682819415-afbd0eb5f93a', slug: 'appliances', bio: 'Small appliance clinic - blenders, kettles, coffee machines.', subCity: 'Bole', years: 3, rating: 4.5, ratings: 19, jobs: 48, lat: 9.005, lng: 38.788 },
-    // gas-heating (2)
-    { phone: '+251911000113', name: 'Mulugeta Kassa', img: 'photo-1546456073-92b9f0a8d413', slug: 'gas-heating', bio: 'Gas stove installs and leak safety checks - certified handling.', subCity: 'Lideta', years: 9, rating: 4.7, ratings: 36, jobs: 92, lat: 9.011, lng: 38.742 },
-    { phone: '+251911000114', name: 'Eyob Shiferaw', img: 'photo-1612214070442-3c806a722f0b', slug: 'gas-heating', bio: 'Cylinder and regulator setups done right the first time.', subCity: 'Nifas Silk-Lafto', years: 6, rating: 4.6, ratings: 22, jobs: 59, lat: 8.97, lng: 38.76 },
-    // carpentry (2)
-    { phone: '+251911000115', name: 'Bereket Alemayehu', img: 'photo-1509305717900-84f40e786d82', slug: 'carpentry', bio: 'Doors, locks and cabinets - precise joinery and adjustments.', subCity: 'Yeka', years: 10, rating: 4.9, ratings: 61, jobs: 148, lat: 9.03, lng: 38.85 },
-    { phone: '+251911000116', name: 'Tigist Haile', img: 'photo-1523824921871-d6f1a15151f1', slug: 'carpentry', bio: 'Furniture repair and wardrobe fittings with a fine finish.', subCity: 'Kirkos', years: 7, rating: 4.6, ratings: 27, jobs: 70, lat: 9.015, lng: 38.765 },
-    // painting (2)
-    { phone: '+251911000117', name: 'Henok Desta', img: 'photo-1601576084861-5de423553c0f', slug: 'painting', bio: 'Interior/exterior painting, crack repair and clean edges.', subCity: 'Bole', years: 8, rating: 4.7, ratings: 41, jobs: 118, lat: 9.02, lng: 38.83 },
-    { phone: '+251911000118', name: 'Rahel Solomon', img: 'photo-1589317621382-0cbef7ffcc4c', slug: 'painting', bio: 'Feature walls and ceiling refresh - dust-free process.', subCity: 'Arada', years: 4, rating: 4.5, ratings: 17, jobs: 43, lat: 9.033, lng: 38.763 },
-    // general (2)
-    { phone: '+251911000119', name: 'Robel Kebede', img: 'photo-1615813967515-e1838c1c5116', slug: 'carpentry', bio: 'TV stands, mirrors and shelves - neat, careful fitting.', subCity: 'Lemi Kura', years: 5, rating: 4.8, ratings: 49, jobs: 126, lat: 9.033, lng: 38.872 },
-    { phone: '+251911000120', name: 'Selam Abraha', img: 'photo-1611432579699-484f7990b127', slug: 'carpentry', bio: 'Furniture assembly and mirror/frame fixing - careful and quick.', subCity: 'Kolfe Keranio', years: 3, rating: 4.6, ratings: 21, jobs: 55, lat: 8.982, lng: 38.71 },
-    // outdoor (2)
-    { phone: '+251911000121', name: 'Tesfahun Molla', img: 'photo-1779469392752-c53bbf07eb66', slug: 'outdoor', bio: 'Water tank cleaning, gates and compound lighting.', subCity: 'Akaky Kaliti', years: 7, rating: 4.6, ratings: 24, jobs: 63, lat: 8.9, lng: 38.75 },
-    { phone: '+251911000122', name: 'Marta Yohannes', img: 'photo-1598122666068-59b41e0a3193', slug: 'outdoor', bio: 'Drainage clearing and fence repair - rainy-season ready.', subCity: 'Gullele', years: 4, rating: 4.5, ratings: 15, jobs: 39, lat: 9.055, lng: 38.74 },
-    // automotive (2)
-    { phone: '+251911000123', name: 'Kirubel Demissie', img: 'photo-1595211877493-41a4e5f236b3', slug: 'automotive', bio: 'Jump-starts, tyre service and basic checks at your gate.', subCity: 'Bole', years: 6, rating: 4.7, ratings: 34, jobs: 88, lat: 9.008, lng: 38.8 },
-    { phone: '+251911000124', name: 'Helen Tsegaye', img: 'photo-1613876215075-276fd62c89a4', slug: 'automotive', bio: 'Battery and light vehicle support - quick roadside help.', subCity: 'Lideta', years: 5, rating: 4.5, ratings: 18, jobs: 47, lat: 9.005, lng: 38.735 },
-  ];
-
-  const catBySlug = new Map(
-    (await prisma.serviceCategory.findMany({ select: { id: true, slug: true } })).map((c) => [c.slug, c.id]),
-  );
-  // Marks the seeded opening balance so re-running the seed does not stack it up.
-  const SEED_DEPOSIT_REF = 'SEED-OPENING-CREDIT';
-
-  for (const t of FLEET) {
-    const categoryId = catBySlug.get(t.slug);
-    if (!categoryId) continue;
-    const avatarUrl = `https://images.unsplash.com/${t.img}?q=75&w=240&h=240&auto=format&fit=crop&crop=faces`;
-    const u = await prisma.user.upsert({
-      where: { phone: t.phone },
-      update: { role: 'PROVIDER', name: t.name },
-      create: { phone: t.phone, name: t.name, role: 'PROVIDER', language: 'AM' },
-    });
-    const data = {
-      categoryId,
-      bio: t.bio,
-      avatarUrl,
-      subCity: t.subCity,
-      yearsExperience: t.years,
-      ratingAvg: t.rating,
-      ratingCount: t.ratings,
-      jobsCompleted: t.jobs,
-      serviceRadiusKm: 12,
-      isAvailable: true,
-      verificationStatus: 'VERIFIED' as const,
-      lat: t.lat,
-      lng: t.lng,
-    };
-    const p = await prisma.providerProfile.upsert({
-      where: { userId: u.id },
-      update: data,
-      create: { userId: u.id, ...data },
-    });
-    await prisma.$executeRaw`UPDATE "ProviderProfile" SET "location" = ST_SetSRID(ST_MakePoint(${t.lng}, ${t.lat}), 4326)::geography WHERE "id" = ${p.id}`;
-
-    // Demo fleet starts with commission credit on the books. Without it every
-    // technician sits at zero, the first job pushes them negative, and dispatch
-    // stops offering work part-way through a demo.
-    const wallet = await prisma.wallet.upsert({
-      where: { providerId: p.id },
-      update: {},
-      create: { providerId: p.id },
-    });
-    const opening = 1500;
-    const seeded = await prisma.deposit.findFirst({
-      where: { walletId: wallet.id, reference: SEED_DEPOSIT_REF },
-    });
-    if (!seeded) {
-      await prisma.deposit.create({
-        data: {
-          walletId: wallet.id,
-          amountEtb: opening,
-          method: 'CASH_OFFICE',
-          reference: SEED_DEPOSIT_REF,
-          status: 'CONFIRMED',
-          note: 'Opening commission credit (demo data)',
-          settledAt: new Date(),
-        },
-      });
-      await prisma.walletTransaction.create({
-        data: {
-          walletId: wallet.id,
-          type: 'DEPOSIT',
-          amountEtb: opening,
-          note: 'Opening commission credit (demo data)',
-        },
-      });
-      await prisma.wallet.update({
-        where: { id: wallet.id },
-        data: { balanceEtb: opening },
-      });
-    }
-  }
-
+  // No demo customers, technicians or bookings: production carries real
+  // accounts only. Technicians join through the app or the console.
   console.log('Seed complete:', {
-    admin: admin.phone,
-    demoProvider: providerUser.phone,
-    fleet: FLEET.length,
+    staff: staff.length,
+    createdStaff,
     categories: categories.length,
     priceLines,
   });

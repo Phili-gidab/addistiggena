@@ -31,19 +31,22 @@ Shut down when done: `Ctrl+C` in each terminal, then `docker compose down`
 npm install                          # installs every workspace
 cp apps/api/.env.example apps/api/.env
 npm run db:migrate -w apps/api       # creates the schema
-npm run db:seed -w apps/api          # categories + demo users
+npm run db:seed -w apps/api          # categories, price list, staff accounts
 ```
 
-## Demo accounts
+## Accounts
 
-| Phone | Role |
-| --- | --- |
-| `0900000001` | Admin |
-| `0911000002` | Technician (verified) |
-| any other number | Customer (created on first login) |
+The seed creates no demo customers or technicians - production carries real
+accounts only. It creates one staff account per console role (admin, ops,
+verifier, support, finance, coordinator). On a fresh database each gets a random
+password printed once in the seed output; set `SEED_STAFF_PASSWORD` to use your
+own instead. Re-running the seed never changes an existing password.
+
+Customers sign in with any phone number (created on first login). To test the
+technician side, register through the app or the console.
 
 OTP codes are **printed in the API terminal** and echoed on the login page
-(`SMS_PROVIDER=console` — no real SMS in dev).
+(`SMS_PROVIDER=console` - no real SMS in dev).
 
 ## Troubleshooting
 

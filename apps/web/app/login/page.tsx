@@ -185,10 +185,6 @@ function LoginForm() {
                 >
                   Use phone code instead · በስልክ ኮድ ይግቡ
                 </button>
-                <p className="hint mt">
-                  Demo - customer: <code>customer / customer1234</code> · technician:{' '}
-                  <code>technician / tech1234</code> · admin: <code>admin / admin1234</code>
-                </p>
               </form>
             )}
 
